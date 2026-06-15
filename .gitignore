@@ -1,6 +1,6 @@
-# macOS
+# switch
 .DS_Store
 
-# Linux
+#10
 *.o
 *.cmd
