@@ -1,7 +1,6 @@
-# Windows
-/obj/
-Win7Debug/
-Win7Release/
+# switch
+.DS_Store
 
-# macOS
-/darwin/hax_driver/com_intel_hax/build/
+
+*.l
+*.cmd

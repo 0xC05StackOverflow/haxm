@@ -28,18 +28,17 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include "../include/hax.h"
-#include "include/paging.h"
-#include "include/vcpu.h"
-#include "include/vtlb.h"
-#include "include/ept.h"
-#include "include/intr.h"
-#include "include/page_walker.h"
+#include "page_walker.h"
+
+#include "hax.h"
+
+#include "ia32_defs.h"
+#include "paging.h"
 
 typedef union PW_PAGE_ENTRY_U {
     union {
         struct {
-            uint32 present          : 1,
+            uint32_t present          : 1,
                    writable         : 1,
                    user             : 1,
                    pwt              : 1,
@@ -51,11 +50,11 @@ typedef union PW_PAGE_ENTRY_U {
                    available        : 3,
                    addr_base        : 20;
         } bits;
-        uint32 val;
+        uint32_t val;
     } non_pae_entry;
     union {
         struct {
-            uint32 present          : 1,
+            uint32_t present          : 1,
                    writable         : 1,
                    user             : 1,
                    pwt              : 1,
@@ -66,36 +65,36 @@ typedef union PW_PAGE_ENTRY_U {
                    global           : 1,
                    available        : 3,
                    addr_base_low    : 20;
-            uint32 addr_base_high   : 20,
+            uint32_t addr_base_high   : 20,
                    avl_or_res       : 11,
                    exb_or_res       : 1;
         } bits;
-        uint64 val;
+        uint64_t val;
     } pae_lme_entry;
 } PW_PAGE_ENTRY;
 
 typedef union PW_PFEC_U {
     struct {
-        uint32 present              : 1,
+        uint32_t present              : 1,
                is_write             : 1,
                is_user              : 1,
                is_reserved          : 1,
                is_fetch             : 1,
                reserved             : 27;
-        uint32 reserved_high;
+        uint32_t reserved_high;
     } bits;
-    uint64 val;
+    uint64_t val;
 } PW_PFEC;
 
 #define PW_NUM_OF_TABLE_ENTRIES_IN_PAE_MODE 512
 #define PW_NUM_OF_TABLE_ENTRIES_IN_NON_PAE_MODE 1024
-#define PW_INVALID_INDEX ((uint32)(~(0)));
+#define PW_INVALID_INDEX ((uint32_t)(~(0)));
 #define PW_PAE_ENTRY_INCREMENT 8
 #define PW_NON_PAE_ENTRY_INCREMENT 4
 #define PW_PDPTE_INDEX_MASK_IN_32_BIT_ADDR 0xc0000000
 #define PW_PDPTE_INDEX_SHIFT 30
-#define PW_PDPTE_INDEX_MASK_IN_64_BIT_ADDR ((uint64)0x0000007fc0000000)
-#define PW_PML4TE_INDEX_MASK ((uint64)0x0000ff8000000000)
+#define PW_PDPTE_INDEX_MASK_IN_64_BIT_ADDR ((uint64_t)0x0000007fc0000000)
+#define PW_PML4TE_INDEX_MASK ((uint64_t)0x0000ff8000000000)
 #define PW_PML4TE_INDEX_SHIFT 39
 #define PW_PDE_INDEX_MASK_IN_PAE_MODE 0x3fe00000
 #define PW_PDE_INDEX_SHIFT_IN_PAE_MODE 21
@@ -107,13 +106,14 @@ typedef union PW_PFEC_U {
 #define PW_PDPT_ALIGNMENT 32
 #define PW_TABLE_SHIFT 12
 #define PW_HIGH_ADDRESS_SHIFT 32
-#define PW_2M_PAE_PDE_RESERVED_BITS_IN_ENTRY_LOW_MASK ((uint32)0x1fe000)
-#define PW_4M_NON_PAE_PDE_RESERVED_BITS_IN_ENTRY_LOW_MASK ((uint32)0x3fe000)
-#define PW_1G_PAE_PDPTE_RESERVED_BITS_IN_ENTRY_LOW_MASK ((uint32)0x3fffe000)
+#define PW_2M_PAE_PDE_RESERVED_BITS_IN_ENTRY_LOW_MASK ((uint32_t)0x1fe000)
+#define PW_4M_NON_PAE_PDE_RESERVED_BITS_IN_ENTRY_LOW_MASK ((uint32_t)0x3fe000)
+#define PW_1G_PAE_PDPTE_RESERVED_BITS_IN_ENTRY_LOW_MASK ((uint32_t)0x3fffe000)
 
-uint32 pw_reserved_bits_high_mask;
+uint32_t pw_reserved_bits_high_mask;
 
-inline uint64 pw_retrieve_table_from_cr3(uint64 cr3, bool is_pae, bool is_lme)
+static inline uint64_t pw_retrieve_table_from_cr3(uint64_t cr3, bool is_pae,
+                                                bool is_lme)
 {
     if (!is_pae || is_lme)
         return ALIGN_BACKWARD(cr3, PAGE_SIZE_4K);
@@ -121,38 +121,38 @@ inline uint64 pw_retrieve_table_from_cr3(uint64 cr3, bool is_pae, bool is_lme)
     return ALIGN_BACKWARD(cr3, PW_PDPT_ALIGNMENT);
 }
 
-static void pw_retrieve_indices(IN uint64 virtual_address, IN bool is_pae,
-                                IN bool is_lme, OUT uint32 *pml4te_index,
-                                OUT uint32 *pdpte_index, OUT uint32 *pde_index,
-                                OUT uint32 *pte_index)
+static void pw_retrieve_indices(IN uint64_t virtual_address, IN bool is_pae,
+                                IN bool is_lme, OUT uint32_t *pml4te_index,
+                                OUT uint32_t *pdpte_index, OUT uint32_t *pde_index,
+                                OUT uint32_t *pte_index)
 {
-    uint32 virtual_address_low_32_bit = (uint32)virtual_address;
+    uint32_t virtual_address_low_32_bit = (uint32_t)virtual_address;
 
     if (is_pae) {
         if (is_lme) {
-            uint64 pml4te_index_tmp = (virtual_address & PW_PML4TE_INDEX_MASK)
+            uint64_t pml4te_index_tmp = (virtual_address & PW_PML4TE_INDEX_MASK)
                                       >> PW_PML4TE_INDEX_SHIFT;
-            uint64 pdpte_index_tmp =
+            uint64_t pdpte_index_tmp =
                     (virtual_address & PW_PDPTE_INDEX_MASK_IN_64_BIT_ADDR)
                     >> PW_PDPTE_INDEX_SHIFT;
 
-            *pml4te_index = (uint32)pml4te_index_tmp;
-            *pdpte_index = (uint32)pdpte_index_tmp;
+            *pml4te_index = (uint32_t)pml4te_index_tmp;
+            *pdpte_index = (uint32_t)pdpte_index_tmp;
         } else {
             *pml4te_index = PW_INVALID_INDEX;
             *pdpte_index = (virtual_address_low_32_bit &
                             PW_PDPTE_INDEX_MASK_IN_32_BIT_ADDR)
                            >> PW_PDPTE_INDEX_SHIFT;
-            ASSERT(*pdpte_index < PW_NUM_OF_PDPT_ENTRIES_IN_32_BIT_MODE);
+            hax_assert(*pdpte_index < PW_NUM_OF_PDPT_ENTRIES_IN_32_BIT_MODE);
         }
         *pde_index = (virtual_address_low_32_bit &
                       PW_PDE_INDEX_MASK_IN_PAE_MODE)
                      >> PW_PDE_INDEX_SHIFT_IN_PAE_MODE;
-        ASSERT(*pde_index < PW_NUM_OF_TABLE_ENTRIES_IN_PAE_MODE);
+        hax_assert(*pde_index < PW_NUM_OF_TABLE_ENTRIES_IN_PAE_MODE);
         *pte_index = (virtual_address_low_32_bit &
                       PW_PTE_INDEX_MASK_IN_PAE_MODE)
                      >> PW_PTE_INDEX_SHIFT;
-        ASSERT(*pte_index < PW_NUM_OF_TABLE_ENTRIES_IN_PAE_MODE);
+        hax_assert(*pte_index < PW_NUM_OF_TABLE_ENTRIES_IN_PAE_MODE);
     } else {
         *pml4te_index = PW_INVALID_INDEX;
         *pdpte_index = PW_INVALID_INDEX;
@@ -166,14 +166,14 @@ static void pw_retrieve_indices(IN uint64 virtual_address, IN bool is_pae,
 }
 
 static PW_PAGE_ENTRY * pw_retrieve_table_entry(
-        struct vcpu_t *vcpu, void *table_hva, uint32 entry_index, bool is_pae)
+        struct vcpu_t *vcpu, void *table_hva, uint32_t entry_index, bool is_pae)
 {
-    uint64 entry_hva;
+    uint64_t entry_hva;
 
     if (is_pae) {
-        entry_hva = (uint64)table_hva + entry_index * PW_PAE_ENTRY_INCREMENT;
+        entry_hva = (uint64_t)table_hva + entry_index * PW_PAE_ENTRY_INCREMENT;
     } else {
-        entry_hva = (uint64)table_hva
+        entry_hva = (uint64_t)table_hva
                     + entry_index * PW_NON_PAE_ENTRY_INCREMENT;
     }
 
@@ -184,9 +184,9 @@ static void pw_read_entry_value(
         PW_PAGE_ENTRY *fill_to, PW_PAGE_ENTRY *fill_from, bool is_pae)
 {
     if (is_pae) {
-        volatile uint64 *original_value_ptr = (volatile uint64 *)fill_from;
-        uint64 value1 = *original_value_ptr;
-        uint64 value2 = *original_value_ptr;
+        volatile uint64_t *original_value_ptr = (volatile uint64_t *)fill_from;
+        uint64_t value1 = *original_value_ptr;
+        uint64_t value2 = *original_value_ptr;
 
         while (value1 != value2) {
             value1 = value2;
@@ -205,16 +205,16 @@ static bool pw_is_big_page_pde(PW_PAGE_ENTRY *entry, bool is_lme, bool is_pae,
 {
     // Doesn't matter which type "non_pae" or "pae_lme"
     if (!entry->non_pae_entry.bits._page_size)
-        return FALSE;
+        return false;
 
     // Ignore pse bit in these cases
     if (is_lme || is_pae)
-        return TRUE;
+        return true;
 
     return is_pse;
 }
 
-inline bool pw_is_1gb_page_pdpte(PW_PAGE_ENTRY *entry)
+static inline bool pw_is_1gb_page_pdpte(PW_PAGE_ENTRY *entry)
 {
     return entry->pae_lme_entry.bits._page_size;
 }
@@ -223,38 +223,38 @@ static bool pw_are_reserved_bits_in_pml4te_cleared(PW_PAGE_ENTRY *entry,
                                                    bool is_nxe)
 {
     if (entry->pae_lme_entry.bits.addr_base_high & pw_reserved_bits_high_mask)
-        return FALSE;
+        return false;
 
     if (!is_nxe && entry->pae_lme_entry.bits.exb_or_res)
-        return FALSE;
+        return false;
 
-    return TRUE;
+    return true;
 }
 
 static bool pw_are_reserved_bits_in_pdpte_cleared(PW_PAGE_ENTRY *entry,
                                                   bool is_nxe, bool is_lme)
 {
     if (entry->pae_lme_entry.bits.addr_base_high & pw_reserved_bits_high_mask)
-        return FALSE;
+        return false;
 
     if (!is_lme) {
         if (entry->pae_lme_entry.bits.avl_or_res ||
             entry->pae_lme_entry.bits.exb_or_res ||
             entry->pae_lme_entry.bits.writable ||
             entry->pae_lme_entry.bits.user)
-            return FALSE;
+            return false;
     } else {
         if (!is_nxe && entry->pae_lme_entry.bits.exb_or_res)
-            return FALSE;
+            return false;
 
         if (pw_is_1gb_page_pdpte(entry)) {
             if (entry->pae_lme_entry.val &
                 PW_1G_PAE_PDPTE_RESERVED_BITS_IN_ENTRY_LOW_MASK)
-                return FALSE;
+                return false;
         }
     }
 
-    return TRUE;
+    return true;
 }
 
 static bool pw_are_reserved_bits_in_pde_cleared(
@@ -264,43 +264,43 @@ static bool pw_are_reserved_bits_in_pde_cleared(
     if (is_pae) {
         if (entry->pae_lme_entry.bits.addr_base_high &
             pw_reserved_bits_high_mask)
-            return FALSE;
+            return false;
 
         if (!is_nxe && entry->pae_lme_entry.bits.exb_or_res)
-            return FALSE;
+            return false;
 
         if (!is_lme && entry->pae_lme_entry.bits.avl_or_res)
-            return FALSE;
+            return false;
 
         if (pw_is_big_page_pde(entry, is_lme, is_pae, is_pse)) {
             if (entry->pae_lme_entry.val &
                 PW_2M_PAE_PDE_RESERVED_BITS_IN_ENTRY_LOW_MASK)
-                return FALSE;
+                return false;
         }
     } else if (pw_is_big_page_pde(entry, is_lme, is_pae, is_pse) &&
                entry->non_pae_entry.val &
                PW_4M_NON_PAE_PDE_RESERVED_BITS_IN_ENTRY_LOW_MASK)
-        return FALSE;
+        return false;
 
-    return TRUE;
+    return true;
 }
 
 static bool pw_are_reserved_bits_in_pte_cleared(
         PW_PAGE_ENTRY *pte, bool is_nxe, bool is_lme, bool is_pae)
 {
     if (!is_pae)
-        return TRUE;
+        return true;
 
     if (pte->pae_lme_entry.bits.addr_base_high & pw_reserved_bits_high_mask)
-        return FALSE;
+        return false;
 
     if (!is_lme && pte->pae_lme_entry.bits.avl_or_res)
-        return FALSE;
+        return false;
 
     if (!is_nxe && pte->pae_lme_entry.bits.exb_or_res)
-        return FALSE;
+        return false;
 
-    return TRUE;
+    return true;
 }
 
 static bool pw_is_write_access_permitted(
@@ -309,32 +309,32 @@ static bool pw_is_write_access_permitted(
         bool is_pse)
 {
     if (!is_user && !is_wp)
-        return TRUE;
+        return true;
 
     if (is_lme) {
-        ASSERT(pml4te != NULL);
-        ASSERT(pdpte != NULL);
-        ASSERT(pml4te->pae_lme_entry.bits.present);
-        ASSERT(pdpte->pae_lme_entry.bits.present);
+        hax_assert(pml4te != NULL);
+        hax_assert(pdpte != NULL);
+        hax_assert(pml4te->pae_lme_entry.bits.present);
+        hax_assert(pdpte->pae_lme_entry.bits.present);
         if (!pml4te->pae_lme_entry.bits.writable ||
             !pdpte->pae_lme_entry.bits.writable)
-            return FALSE;
+            return false;
     }
 
     if (pw_is_1gb_page_pdpte(pdpte))
-        return TRUE;
+        return true;
 
-    ASSERT(pde != NULL);
-    ASSERT(pde->non_pae_entry.bits.present);
+    hax_assert(pde != NULL);
+    hax_assert(pde->non_pae_entry.bits.present);
     // Doesn't matter which entry "non_pae" or "pae_lme" is checked
     if (!pde->non_pae_entry.bits.writable)
-        return FALSE;
+        return false;
 
     if (pw_is_big_page_pde(pde, is_lme, is_pae, is_pse))
-        return TRUE;
+        return true;
 
-    ASSERT(pte != NULL);
-    ASSERT(pte->non_pae_entry.bits.present);
+    hax_assert(pte != NULL);
+    hax_assert(pte->non_pae_entry.bits.present);
 
     // Doesn't matter which entry "non_pae" or "pae_lme" is checked
     return pte->non_pae_entry.bits.writable;
@@ -345,29 +345,29 @@ static bool pw_is_user_access_permitted(
         PW_PAGE_ENTRY *pte, bool is_lme, bool is_pae, bool is_pse)
 {
     if (is_lme) {
-        ASSERT(pml4te != NULL);
-        ASSERT(pdpte != NULL);
-        ASSERT(pml4te->pae_lme_entry.bits.present);
-        ASSERT(pdpte->pae_lme_entry.bits.present);
+        hax_assert(pml4te != NULL);
+        hax_assert(pdpte != NULL);
+        hax_assert(pml4te->pae_lme_entry.bits.present);
+        hax_assert(pdpte->pae_lme_entry.bits.present);
         if (!pml4te->pae_lme_entry.bits.user ||
             !pdpte->pae_lme_entry.bits.user)
-            return FALSE;
+            return false;
     }
 
     if (pw_is_1gb_page_pdpte(pdpte))
-        return TRUE;
+        return true;
 
-    ASSERT(pde != NULL);
-    ASSERT(pde->non_pae_entry.bits.present);
+    hax_assert(pde != NULL);
+    hax_assert(pde->non_pae_entry.bits.present);
     // Doesn't matter which entry "non_pae" or "pae_lme" is checked
     if (!pde->non_pae_entry.bits.user)
-        return FALSE;
+        return false;
 
     if (pw_is_big_page_pde(pde, is_lme, is_pae, is_pse))
-        return TRUE;
+        return true;
 
-    ASSERT(pte != NULL);
-    ASSERT(pte->non_pae_entry.bits.present);
+    hax_assert(pte != NULL);
+    hax_assert(pte->non_pae_entry.bits.present);
 
     // Doesn't matter which entry "non_pae" or "pae_lme" is checked
     return (pte->non_pae_entry.bits.user);
@@ -378,50 +378,53 @@ static bool pw_is_fetch_access_permitted(
         PW_PAGE_ENTRY *pte, bool is_lme, bool is_pae, bool is_pse)
 {
     if (is_lme) {
-        ASSERT(pml4te != NULL);
-        ASSERT(pdpte != NULL);
-        ASSERT(pml4te->pae_lme_entry.bits.present);
-        ASSERT(pdpte->pae_lme_entry.bits.present);
+        hax_assert(pml4te != NULL);
+        hax_assert(pdpte != NULL);
+        hax_assert(pml4te->pae_lme_entry.bits.present);
+        hax_assert(pdpte->pae_lme_entry.bits.present);
 
         if (pml4te->pae_lme_entry.bits.exb_or_res ||
             pdpte->pae_lme_entry.bits.exb_or_res)
-            return FALSE;
+            return false;
     }
 
     if (pw_is_1gb_page_pdpte(pdpte))
-        return TRUE;
+        return true;
 
-    ASSERT(pde != NULL);
-    ASSERT(pde->pae_lme_entry.bits.present);
+    hax_assert(pde != NULL);
+    hax_assert(pde->pae_lme_entry.bits.present);
     if (pde->pae_lme_entry.bits.exb_or_res)
-        return FALSE;
+        return false;
 
     if (pw_is_big_page_pde(pde, is_lme, is_pae, is_pse))
-        return TRUE;
+        return true;
 
-    ASSERT(pte != NULL);
-    ASSERT(pte->pae_lme_entry.bits.present);
+    hax_assert(pte != NULL);
+    hax_assert(pte->pae_lme_entry.bits.present);
 
     return !pte->pae_lme_entry.bits.exb_or_res;
 }
 
-static uint64 pw_retrieve_phys_addr(PW_PAGE_ENTRY *entry, bool is_pae)
+static uint64_t pw_retrieve_phys_addr(PW_PAGE_ENTRY *entry, bool is_pae)
 {
-    ASSERT(entry->non_pae_entry.bits.present);
+    hax_assert(entry->non_pae_entry.bits.present);
     if (is_pae) {
-        uint32 addr_low = entry->pae_lme_entry.bits.addr_base_low
+        uint32_t addr_low = entry->pae_lme_entry.bits.addr_base_low
                           << PW_TABLE_SHIFT;
-        uint32 addr_high = entry->pae_lme_entry.bits.addr_base_high;
-        return ((uint64)addr_high << PW_HIGH_ADDRESS_SHIFT) | addr_low;
+        uint32_t addr_high = entry->pae_lme_entry.bits.addr_base_high;
+        return ((uint64_t)addr_high << PW_HIGH_ADDRESS_SHIFT) | addr_low;
     }
 
-    return entry->non_pae_entry.bits.addr_base << PW_TABLE_SHIFT;
+    // Must convert the uint32_t bit-field to uint64_t before the shift. Otherwise,
+    // on Mac the shift result will be sign-extended to 64 bits (Clang bug?),
+    // yielding invalid GPAs such as 0xffffffff801c8000.
+    return (uint64_t)entry->non_pae_entry.bits.addr_base << PW_TABLE_SHIFT;
 }
 
-static uint64 pw_retrieve_big_page_phys_addr(PW_PAGE_ENTRY *entry, bool is_pae,
+static uint64_t pw_retrieve_big_page_phys_addr(PW_PAGE_ENTRY *entry, bool is_pae,
                                              bool is_1gb)
 {
-    uint64 base = pw_retrieve_phys_addr(entry, is_pae);
+    uint64_t base = pw_retrieve_phys_addr(entry, is_pae);
 
     // Clean offset bits
     if (is_pae) {
@@ -435,36 +438,36 @@ static uint64 pw_retrieve_big_page_phys_addr(PW_PAGE_ENTRY *entry, bool is_pae,
     return ALIGN_BACKWARD(base, PAGE_SIZE_4M);
 }
 
-static uint32 pw_get_big_page_offset(uint64 virtual_address, bool is_pae,
+static uint32_t pw_get_big_page_offset(uint64_t virtual_address, bool is_pae,
                                      bool is_1gb)
 {
     if (is_pae) {
         if (is_1gb) {
             // Take only 30 LSBs
-            return (uint32)(virtual_address & PAGE_1GB_MASK);
+            return (uint32_t)(virtual_address & PAGE_1GB_MASK);
         }
         // Take only 21 LSBs
-        return (uint32)(virtual_address & PAGE_2MB_MASK);
+        return (uint32_t)(virtual_address & PAGE_2MB_MASK);
     }
 
     // Take 22 LSBs
-    return (uint32)(virtual_address & PAGE_4MB_MASK);
+    return (uint32_t)(virtual_address & PAGE_4MB_MASK);
 }
 
 static void pw_update_ad_bits_in_entry(PW_PAGE_ENTRY *native_entry,
                                        PW_PAGE_ENTRY *old_native_value,
                                        PW_PAGE_ENTRY *new_native_value)
 {
-    ASSERT(native_entry != NULL);
-    ASSERT(old_native_value->non_pae_entry.bits.present);
-    ASSERT(new_native_value->non_pae_entry.bits.present);
+    hax_assert(native_entry != NULL);
+    hax_assert(old_native_value->non_pae_entry.bits.present);
+    hax_assert(new_native_value->non_pae_entry.bits.present);
 
     if (old_native_value->non_pae_entry.val !=
         new_native_value->non_pae_entry.val) {
         hax_cmpxchg64(old_native_value->non_pae_entry.val,
                       new_native_value->non_pae_entry.val,
-                      (volatile uint64 *)native_entry);
-        // hw_interlocked_compare_exchange((INT32 volatile *)native_entry,
+                      (volatile uint64_t *)native_entry);
+        // hw_interlocked_compare_exchange((int32_t volatile *)native_entry,
         //                                 old_native_value->non_pae_entry.val,
         //                                 new_native_value->non_pae_entry.val);
         // The result is not checked. If the cmpxchg has failed, it means that
@@ -487,10 +490,10 @@ static void pw_update_ad_bits(
         PW_PAGE_ENTRY pml4te_before_update;
         PW_PAGE_ENTRY pdpte_before_update;
 
-        ASSERT(guest_space_pml4te != NULL);
-        ASSERT(pml4te != NULL);
-        ASSERT(guest_space_pdpte != NULL);
-        ASSERT(pdpte != NULL);
+        hax_assert(guest_space_pml4te != NULL);
+        hax_assert(pml4te != NULL);
+        hax_assert(guest_space_pdpte != NULL);
+        hax_assert(pdpte != NULL);
 
         pml4te_before_update = *pml4te;
         pml4te->pae_lme_entry.bits.accessed = 1;
@@ -510,8 +513,8 @@ static void pw_update_ad_bits(
     if (pw_is_1gb_page_pdpte(pdpte))
         return;
 
-    ASSERT(guest_space_pde != NULL);
-    ASSERT(pde != NULL);
+    hax_assert(guest_space_pde != NULL);
+    hax_assert(pde != NULL);
 
     pde_before_update = *pde;
     // Doesn't matter which field "non_pae" or "pae_lme" is used
@@ -533,8 +536,8 @@ static void pw_update_ad_bits(
 
     pw_update_ad_bits_in_entry(guest_space_pde, &pde_before_update, pde);
 
-    ASSERT(guest_space_pte != NULL);
-    ASSERT(pte != NULL);
+    hax_assert(guest_space_pte != NULL);
+    hax_assert(pte != NULL);
 
     pte_before_update = *pte;
     // Doesn't matter which field "non_pae" or "pae_lme" is used
@@ -555,39 +558,32 @@ static void pw_update_ad_bits(
     pw_update_ad_bits_in_entry(guest_space_pte, &pte_before_update, pte);
 }
 
-uint32 pw_perform_page_walk(
-        IN struct vcpu_t *vcpu, IN uint64 virt_addr, IN uint32 access,
-        OUT uint64 *gpa_out, OUT uint *order, IN bool set_ad_bits,
+uint32_t pw_perform_page_walk(
+        IN struct vcpu_t *vcpu, IN uint64_t virt_addr, IN uint32_t access,
+        OUT uint64_t *gpa_out, OUT uint *order, IN bool set_ad_bits,
         IN bool is_fetch)
 {
-    uint32 retval = TF_OK;
-    uint64 efer_value = vcpu->state->_efer;
+    uint32_t retval = TF_OK;
+    uint64_t efer_value = vcpu->state->_efer;
     bool is_nxe = ((efer_value & IA32_EFER_XD) != 0);
     bool is_lme = ((efer_value & IA32_EFER_LME) != 0);
-    uint64 cr0 = vcpu->state->_cr0;
-    uint64 cr3 = vcpu->state->_cr3;
-    uint64 cr4 = vcpu->state->_cr4;
+    uint64_t cr0 = vcpu->state->_cr0;
+    uint64_t cr3 = vcpu->state->_cr3;
+    uint64_t cr4 = vcpu->state->_cr4;
     bool is_wp = ((cr0 & CR0_WP) != 0);
     bool is_pae = ((cr4 & CR4_PAE) != 0);
     bool is_pse = ((cr4 & CR4_PSE) != 0);
 
-    uint64 gpa = PW_INVALID_GPA;
-    uint64 first_table;
+    uint64_t gpa = PW_INVALID_GPA;
+    uint64_t first_table;
 
     PW_PAGE_ENTRY *pml4te_ptr, *pdpte_ptr, *pde_ptr, *pte_ptr = NULL;
     PW_PAGE_ENTRY pml4te_val, pdpte_val, pde_val, pte_val;
     void *pml4t_hva, *pdpt_hva, *pd_hva, *pt_hva;
-#ifdef CONFIG_HAX_EPT2
     hax_kmap_user pml4t_kmap, pdpt_kmap, pd_kmap, pt_kmap;
-#endif // CONFIG_HAX_EPT2
-    uint64 pml4t_gpa, pdpt_gpa, pd_gpa, pt_gpa;
-    uint32 pml4te_index, pdpte_index, pde_index, pte_index;
+    uint64_t pml4t_gpa, pdpt_gpa, pd_gpa, pt_gpa;
+    uint32_t pml4te_index, pdpte_index, pde_index, pte_index;
     bool is_write, is_user;
-#ifndef CONFIG_HAX_EPT2
-#if (!defined(__MACH__) && !defined(_WIN64))
-    bool is_kernel;
-#endif
-#endif // !CONFIG_HAX_EPT2
 
     pml4te_ptr = pdpte_ptr = pde_ptr = NULL;
     pml4t_hva = pdpt_hva = pd_hva = pt_hva = NULL;
@@ -599,11 +595,6 @@ uint32 pw_perform_page_walk(
 
     is_write = access & TF_WRITE;
     is_user  = access & TF_USER;
-#ifndef CONFIG_HAX_EPT2
-#if (!defined(__MACH__) && !defined(_WIN64))
-    is_kernel = (virt_addr >= KERNEL_BASE) ? TRUE : FALSE;
-#endif
-#endif // !CONFIG_HAX_EPT2
 
     pw_retrieve_indices(virt_addr, is_pae, is_lme, &pml4te_index, &pdpte_index,
                         &pde_index, &pte_index);
@@ -611,20 +602,14 @@ uint32 pw_perform_page_walk(
     first_table = pw_retrieve_table_from_cr3(cr3, is_pae, is_lme);
 
     if (is_pae) {
+        uint8_t *pdpt_page_hva;
+
         if (is_lme) {
             pml4t_gpa = first_table;
-#ifdef CONFIG_HAX_EPT2
             pml4t_hva = gpa_space_map_page(&vcpu->vm->gpa_space,
                                            pml4t_gpa >> PG_ORDER_4K,
                                            &pml4t_kmap, NULL);
-#else // !CONFIG_HAX_EPT2
-#if (!defined(__MACH__) && !defined(_WIN64))
-            pml4t_hva = hax_map_gpfn(vcpu->vm, pml4t_gpa >> 12, is_kernel, cr3,
-                                     1);
-#else
-            pml4t_hva = hax_map_gpfn(vcpu->vm, pml4t_gpa >> 12);
-#endif
-#endif // CONFIG_HAX_EPT2
+
             if (pml4t_hva == NULL) {
                 retval = TF_FAILED;
                 goto out;
@@ -649,21 +634,17 @@ uint32 pw_perform_page_walk(
             pdpt_gpa = first_table;
         }
 
-#ifdef CONFIG_HAX_EPT2
-        pdpt_hva = gpa_space_map_page(&vcpu->vm->gpa_space,
-                                      pdpt_gpa >> PG_ORDER_4K,
-                                      &pdpt_kmap, NULL);
-#else // !CONFIG_HAX_EPT2
-#if (!defined(__MACH__) && !defined(_WIN64))
-        pdpt_hva = hax_map_gpfn(vcpu->vm, pdpt_gpa >> 12, is_kernel, cr3, 1);
-#else
-        pdpt_hva = hax_map_gpfn(vcpu->vm, pdpt_gpa >> 12);
-#endif
-#endif // CONFIG_HAX_EPT2
-        if (pdpt_hva == NULL) {
+        pdpt_page_hva = gpa_space_map_page(&vcpu->vm->gpa_space,
+                                           pdpt_gpa >> PG_ORDER_4K,
+                                           &pdpt_kmap, NULL);
+
+        if (pdpt_page_hva == NULL) {
             retval = TF_FAILED;
             goto out;
         }
+
+        // In PAE paging mode, pdpt_gpa is 32-byte aligned, not 4KB-aligned
+        pdpt_hva = pdpt_page_hva + (uint)(pdpt_gpa & (PAGE_SIZE_4K - 1));
 
         pdpte_ptr = pw_retrieve_table_entry(vcpu, pdpt_hva, pdpte_index,
                                             is_pae);
@@ -683,15 +664,15 @@ uint32 pw_perform_page_walk(
 
     // 1GB page size
     if (pw_is_1gb_page_pdpte(&pdpte_val)) {
-        uint64 big_page_addr;
-        uint32 offset_in_big_page;
+        uint64_t big_page_addr;
+        uint32_t offset_in_big_page;
 
         *order = PG_ORDER_1G;
         // Retrieve address of the big page in guest space
         big_page_addr = pw_retrieve_big_page_phys_addr(&pdpte_val, is_pae,
-                                                       TRUE);
+                                                       true);
         // Retrieve offset in page
-        offset_in_big_page = pw_get_big_page_offset(virt_addr, is_pae, TRUE);
+        offset_in_big_page = pw_get_big_page_offset(virt_addr, is_pae, true);
         // Calculate full guest accessed physical address
         gpa = big_page_addr + offset_in_big_page;
 
@@ -725,16 +706,9 @@ uint32 pw_perform_page_walk(
     }
 
     pd_gpa = is_pae ? pw_retrieve_phys_addr(&pdpte_val, is_pae) : first_table;
-#ifdef CONFIG_HAX_EPT2
     pd_hva = gpa_space_map_page(&vcpu->vm->gpa_space, pd_gpa >> PG_ORDER_4K,
                                 &pd_kmap, NULL);
-#else // !CONFIG_HAX_EPT2
-#if (!defined(__MACH__) && !defined(_WIN64))
-    pd_hva = hax_map_gpfn(vcpu->vm, pd_gpa >> 12, is_kernel, cr3, 2);
-#else
-    pd_hva = hax_map_gpfn(vcpu->vm, pd_gpa >> 12);
-#endif
-#endif // CONFIG_HAX_EPT2
+
     if (pd_hva == NULL) {
         retval = TF_FAILED;
         goto out;
@@ -757,15 +731,15 @@ uint32 pw_perform_page_walk(
 
     // 2MB, 4MB page size
     if (pw_is_big_page_pde(&pde_val, is_lme, is_pae, is_pse)) {
-        uint64 big_page_addr;
-        uint32 offset_in_big_page = 0;
+        uint64_t big_page_addr;
+        uint32_t offset_in_big_page = 0;
 
         *order = is_pae ? PG_ORDER_2M : PG_ORDER_4M;
 
         // Retrieve address of the big page in guest space
-        big_page_addr = pw_retrieve_big_page_phys_addr(&pde_val, is_pae, FALSE);
+        big_page_addr = pw_retrieve_big_page_phys_addr(&pde_val, is_pae, false);
         // Retrieve offset in page
-        offset_in_big_page = pw_get_big_page_offset(virt_addr, is_pae, FALSE);
+        offset_in_big_page = pw_get_big_page_offset(virt_addr, is_pae, false);
         // Calculate full guest accessed physical address
         gpa = big_page_addr + offset_in_big_page;
 
@@ -803,16 +777,9 @@ uint32 pw_perform_page_walk(
     // 4KB page size
     *order = PG_ORDER_4K;
     pt_gpa = pw_retrieve_phys_addr(&pde_val, is_pae);
-#ifdef CONFIG_HAX_EPT2
     pt_hva = gpa_space_map_page(&vcpu->vm->gpa_space, pt_gpa >> 12, &pt_kmap,
                                 NULL);
-#else // !CONFIG_HAX_EPT2
-#if (!defined(__MACH__) && !defined(_WIN64))
-    pt_hva = hax_map_gpfn(vcpu->vm, pt_gpa >> 12, is_kernel, cr3, 1);
-#else
-    pt_hva = hax_map_gpfn(vcpu->vm, pt_gpa >> 12);
-#endif
-#endif // CONFIG_HAX_EPT2
+
     if (pt_hva == NULL) {
         retval = TF_FAILED;
         goto out;
@@ -866,37 +833,18 @@ uint32 pw_perform_page_walk(
     // page walk succeeded
 
 out:
-#ifdef CONFIG_HAX_EPT2
-    if (pml4t_hva != NULL)
+    if (pml4t_hva != NULL) {
         gpa_space_unmap_page(&vcpu->vm->gpa_space, &pml4t_kmap);
-    if (pdpt_hva  != NULL)
+    }
+    if (pdpt_hva != NULL) {
         gpa_space_unmap_page(&vcpu->vm->gpa_space, &pdpt_kmap);
-    if (pd_hva    != NULL)
+    }
+    if (pd_hva != NULL) {
         gpa_space_unmap_page(&vcpu->vm->gpa_space, &pd_kmap);
-    if (pt_hva    != NULL)
+    }
+    if (pt_hva != NULL) {
         gpa_space_unmap_page(&vcpu->vm->gpa_space, &pt_kmap);
-#else // !CONFIG_HAX_EPT2
-#if (!defined(__MACH__) && !defined(_WIN64))
-    if (pml4t_hva != NULL)
-        hax_unmap_gpfn(vcpu->vm, pml4t_hva, pml4t_gpa >> 12);
-    if (pdpt_hva  != NULL)
-        hax_unmap_gpfn(vcpu->vm, pdpt_hva, pdpt_gpa >> 12);
-    if (pd_hva    != NULL)
-        hax_unmap_gpfn(vcpu->vm, pd_hva, pd_gpa >> 12);
-    if (pt_hva    != NULL)
-        hax_unmap_gpfn(vcpu->vm, pt_hva, pt_gpa >> 12);
-#else
-    if (pml4t_hva != NULL)
-        hax_unmap_gpfn(pml4t_hva);
-    if (pdpt_hva  != NULL)
-        hax_unmap_gpfn(pdpt_hva);
-    if (pd_hva    != NULL)
-        hax_unmap_gpfn(pd_hva);
-    if (pt_hva    != NULL)
-        hax_unmap_gpfn(pt_hva);
-#endif
-#endif // CONFIG_HAX_EPT2
-
+    }
     if (gpa_out != NULL) {
         *gpa_out = gpa;
     }
